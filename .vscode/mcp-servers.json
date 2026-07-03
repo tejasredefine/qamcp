@@ -1,0 +1,11 @@
+{
+  "QAMCP": {
+    "command": "C:\\Program Files\\nodejs\\node.exe",
+    "args": ["D:\\DDrive\\Project\\QAMCP\\dist\\index.js"],
+    "cwd": "D:\\DDrive\\Project\\QAMCP",
+    "env": {
+      "WRIKE_API_TOKEN": "dBnnayxy0EA0Z0xoVqQX4kCqqNAzpOkpXOwnrQYtbXCWTgzdmdl8nf5MmoYlwytQ",
+      "WRIKE_FOLDER_ID": "1726967575"
+    }
+  }
+}
