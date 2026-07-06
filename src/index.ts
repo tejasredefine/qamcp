@@ -71,6 +71,220 @@ const testHistory: TestCase[] = [];
 const consoleLogs: { type: string; text: string }[] = [];
 const networkErrors: { url: string; status: number }[] = [];
 
+function addTestStep(action: string, screenshotBase64?: string) {
+  if (!currentTestCase) return;
+  currentTestCase.steps.push({
+    id: currentTestCase.steps.length + 1,
+    action,
+    screenshotBase64,
+  });
+}
+
+function quoteCsvCell(value: string, delimiter = ",") {
+  const escaped = value.replace(/"/g, '""');
+  if (
+    escaped.includes(delimiter) ||
+    escaped.includes("\n") ||
+    escaped.includes("\r") ||
+    escaped.includes('"')
+  ) {
+    return `"${escaped}"`;
+  }
+  return escaped;
+}
+
+function stepsToCsv(testCase: TestCase, delimiter = ",") {
+  const headers = ["id", "action", "screenshotBase64"];
+  const rows = testCase.steps.map((step) => [
+    step.id.toString(),
+    step.action,
+    step.screenshotBase64 ?? "",
+  ]);
+  return [headers, ...rows]
+    .map((row) =>
+      row.map((cell) => quoteCsvCell(cell, delimiter)).join(delimiter),
+    )
+    .join("\n");
+}
+
+function exportTestStepsToCsv(testCase: TestCase, fileName?: string) {
+  const targetName = fileName
+    ? path.isAbsolute(fileName)
+      ? fileName
+      : path.join(REPORT_DIR, fileName)
+    : path.join(REPORT_DIR, `${testCase.id}_steps.csv`);
+
+  fs.writeFileSync(targetName, stepsToCsv(testCase), "utf8");
+  return targetName;
+}
+
+function saveTestCaseJson(testCase: TestCase, fileName?: string) {
+  const targetName = fileName
+    ? path.isAbsolute(fileName)
+      ? fileName
+      : path.join(REPORT_DIR, fileName)
+    : path.join(REPORT_DIR, `${testCase.id}.json`);
+
+  fs.writeFileSync(targetName, JSON.stringify(testCase, null, 2), "utf8");
+  return targetName;
+}
+
+function loadTestCaseFromJson(filePath: string): TestCase {
+  const resolvedPath = path.isAbsolute(filePath)
+    ? filePath
+    : path.join(REPORT_DIR, filePath);
+  if (!fs.existsSync(resolvedPath))
+    throw new Error(`Test case JSON file not found: ${resolvedPath}`);
+  const raw = fs.readFileSync(resolvedPath, "utf8");
+  return JSON.parse(raw) as TestCase;
+}
+
+function generateRecorderHtml(testCase: TestCase): string {
+  const safeJson = JSON.stringify(testCase).replace(/</g, "\\u003c");
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>QAMCP Step Recorder</title>
+  <style>
+    body { font-family: Arial, sans-serif; margin: 20px; background: #f4f6f8; color: #111; }
+    .panel { background: white; border-radius: 12px; box-shadow: 0 2px 14px rgba(0,0,0,0.08); padding: 24px; margin-bottom: 20px; }
+    h1, h2 { margin: 0 0 16px; }
+    .badge { display: inline-flex; align-items: center; padding: 6px 12px; border-radius: 999px; font-weight: 700; }
+    .badge.pass { background: #d4f7dc; color: #176f39; }
+    .badge.fail { background: #fbd8db; color: #8e1c24; }
+    .step { padding: 14px 18px; border: 1px solid #e5e8ec; border-radius: 10px; margin-bottom: 10px; }
+    .step-title { font-weight: 700; margin-bottom: 8px; }
+    .controls { display: flex; gap: 12px; flex-wrap: wrap; margin-bottom: 20px; }
+    button { border: none; border-radius: 10px; padding: 12px 18px; font-size: 14px; cursor: pointer; background: #1d4ed8; color: white; }
+    button.secondary { background: #64748b; }
+    button:disabled { opacity: 0.5; cursor: default; }
+    .screenshot { max-width: 100%; border-radius: 8px; margin-top: 12px; }
+    .meta { display: grid; gap: 8px; }
+    .meta div { line-height: 1.5; }
+  </style>
+</head>
+<body>
+  <div class="panel">
+    <h1>QAMCP Step Recorder</h1>
+    <div class="meta">
+      <div><strong>Test Case:</strong> <span id="caseName"></span></div>
+      <div><strong>Status:</strong> <span id="caseStatus"></span></div>
+      <div><strong>Environment:</strong> <span id="caseEnv"></span></div>
+      <div><strong>Report Path:</strong> <span id="reportHint"></span></div>
+    </div>
+  </div>
+  <div class="panel">
+    <div class="controls">
+      <button id="downloadCsv">Download Steps CSV</button>
+      <button id="downloadHtml">Download Recorder HTML</button>
+      <button id="downloadReport" class="secondary">Download HTML Report</button>
+    </div>
+    <h2>Recorded Steps</h2>
+    <div id="steps"></div>
+  </div>
+  <script>
+    const testCase = ${safeJson};
+
+    const statusEl = document.getElementById('caseStatus');
+    statusEl.textContent = testCase.status.toUpperCase();
+    statusEl.className = 'badge ' + testCase.status;
+    document.getElementById('caseName').textContent = testCase.name;
+    document.getElementById('caseEnv').textContent = testCase.environment;
+    document.getElementById('reportHint').textContent = 'Open the generated HTML report or use the download buttons.';
+
+    const stepsEl = document.getElementById('steps');
+    if (!testCase.steps.length) {
+      stepsEl.innerHTML = '<p>No recorded steps yet.</p>';
+    } else {
+      stepsEl.innerHTML = testCase.steps
+        .map(function (step) {
+          return '<div class="step">' +
+            '<div class="step-title">' +
+            step.id + '. ' + step.action +
+            '</div>' +
+            (step.screenshotBase64 ? '<img class="screenshot" src="data:image/png;base64,' + step.screenshotBase64 + '" />' : '') +
+            '</div>';
+        })
+        .join('');
+    }
+
+    function createCsv() {
+      const rows = [['id','action','screenshotBase64']].concat(testCase.steps.map(function (step) {
+        return [
+          step.id,
+          step.action.replace(/"/g, '""'),
+          step.screenshotBase64 || '',
+        ];
+      }));
+      return rows.map(function (row) {
+        return row.map(function (cell) {
+          const cellText = String(cell);
+          return /[",\n\r]/.test(cellText) ? '"' + cellText.replace(/"/g, '""') + '"' : cellText;
+        }).join(',');
+      }).join('\n');
+    }
+
+    function download(filename, content, type) {
+      const blob = new Blob([content], { type: type });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      a.click();
+      URL.revokeObjectURL(url);
+    }
+
+    document.getElementById('downloadCsv').addEventListener('click', function () {
+      download(testCase.id + '_steps.csv', createCsv(), 'text/csv;charset=utf-8;');
+    });
+
+    document.getElementById('downloadHtml').addEventListener('click', function () {
+      download(testCase.id + '_recorder.html', document.documentElement.outerHTML, 'text/html;charset=utf-8;');
+    });
+
+    document.getElementById('downloadReport').addEventListener('click', function () {
+      var reportHtml = '<!DOCTYPE html><html><head><meta charset="UTF-8"><title>' +
+        testCase.name +
+        ' Report</title></head><body><h1>' +
+        testCase.name +
+        '</h1>' +
+        testCase.steps.map(function (step) {
+          return '<div><h3>' + step.id + '. ' + step.action + '</h3>' +
+            (step.screenshotBase64 ? '<img style="max-width: 100%;" src="data:image/png;base64,' + step.screenshotBase64 + '" />' : '') +
+            '</div>';
+        }).join('') +
+        '</body></html>';
+      download(testCase.id + '_report.html', reportHtml, 'text/html;charset=utf-8;');
+    });
+  </script>
+</body>
+</html>`;
+}
+
+function saveRecorderHtml(testCase: TestCase, fileName?: string) {
+  const targetName = fileName
+    ? path.isAbsolute(fileName)
+      ? fileName
+      : path.join(REPORT_DIR, fileName)
+    : path.join(REPORT_DIR, `${testCase.id}_recorder.html`);
+
+  fs.writeFileSync(targetName, generateRecorderHtml(testCase), "utf8");
+  return targetName;
+}
+
+function resolveTestCase(testCaseId?: string) {
+  if (testCaseId) {
+    return (
+      testHistory.find((tc) => tc.id === testCaseId) ||
+      (currentTestCase?.id === testCaseId ? currentTestCase : null)
+    );
+  }
+
+  return currentTestCase || testHistory[testHistory.length - 1] || null;
+}
+
 async function ensureBrowser() {
   if (!browser) {
     let launcher: any = chromium;
@@ -723,6 +937,29 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
         inputSchema: { type: "object", properties: {} },
       },
       {
+        name: "export_test_steps_csv",
+        description: "Export recorded test steps to a CSV file",
+        inputSchema: {
+          type: "object",
+          properties: {
+            test_case_id: { type: "string" },
+            file_path: { type: "string" },
+          },
+        },
+      },
+      {
+        name: "generate_recorder_ui",
+        description:
+          "Generate a visual recorder HTML application for the current or specified test case",
+        inputSchema: {
+          type: "object",
+          properties: {
+            test_case_id: { type: "string" },
+            file_path: { type: "string" },
+          },
+        },
+      },
+      {
         name: "create_wrike_ticket",
         description:
           "Create a Wrike bug ticket with video, screenshots, and steps",
@@ -799,9 +1036,11 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
 
       case "navigate":
         await (await ensureBrowser()).goto(args!.url as string);
+        addTestStep(`navigate: ${args!.url as string}`);
         return { content: [{ type: "text", text: `Navigated` }] };
       case "click":
         await (await ensureBrowser()).click(args!.selector as string);
+        addTestStep(`click: ${args!.selector as string}`);
         return { content: [{ type: "text", text: `Clicked` }] };
       case "type":
         await (
@@ -811,12 +1050,17 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           args!.text as string,
           args!.delay ? { delay: args!.delay as number } : undefined,
         );
+        addTestStep(
+          `type: ${args!.selector as string} -> ${args!.text as string}`,
+        );
         return { content: [{ type: "text", text: `Typed` }] };
       case "hover":
         await (await ensureBrowser()).hover(args!.selector as string);
+        addTestStep(`hover: ${args!.selector as string}`);
         return { content: [{ type: "text", text: `Hovered` }] };
       case "dblclick":
         await (await ensureBrowser()).dblclick(args!.selector as string);
+        addTestStep(`dblclick: ${args!.selector as string}`);
         return { content: [{ type: "text", text: `Double-clicked` }] };
       case "select_option":
         await (
@@ -826,17 +1070,27 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           label: args!.label as any,
           index: args!.index as any,
         });
+        addTestStep(
+          `select_option: ${args!.selector as string} -> ${
+            args!.value ?? args!.label ?? args!.index
+          }`,
+        );
         return { content: [{ type: "text", text: `Option selected` }] };
       case "check":
         await (await ensureBrowser()).check(args!.selector as string);
+        addTestStep(`check: ${args!.selector as string}`);
         return { content: [{ type: "text", text: `Checked` }] };
       case "uncheck":
         await (await ensureBrowser()).uncheck(args!.selector as string);
+        addTestStep(`uncheck: ${args!.selector as string}`);
         return { content: [{ type: "text", text: `Unchecked` }] };
       case "press":
         await (
           await ensureBrowser()
         ).press(args!.selector as string, args!.key as string);
+        addTestStep(
+          `press: ${args!.selector as string} -> ${args!.key as string}`,
+        );
         return { content: [{ type: "text", text: `Pressed ${args!.key}` }] };
       case "wait_for_selector":
         await (
@@ -844,30 +1098,37 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         ).waitForSelector(args!.selector as string, {
           timeout: args!.timeout as number | undefined,
         });
+        addTestStep(`wait_for_selector: ${args!.selector as string}`);
         return { content: [{ type: "text", text: `Selector ready` }] };
       case "wait_for_timeout":
         await (await ensureBrowser()).waitForTimeout(args!.timeout as number);
+        addTestStep(`wait_for_timeout: ${args!.timeout as number}ms`);
         return {
           content: [{ type: "text", text: `Waited ${args!.timeout}ms` }],
         };
       case "title": {
         const title = await (await ensureBrowser()).title();
+        addTestStep(`title: ${title}`);
         return { content: [{ type: "text", text: title }] };
       }
       case "current_url": {
         const url = (await ensureBrowser()).url();
+        addTestStep(`current_url: ${url}`);
         return { content: [{ type: "text", text: url }] };
       }
       case "set_content":
         await (await ensureBrowser()).setContent(args!.html as string);
+        addTestStep(`set_content`);
         return { content: [{ type: "text", text: `Content set` }] };
       case "reload":
         await (await ensureBrowser()).reload();
+        addTestStep(`reload`);
         return { content: [{ type: "text", text: `Reloaded` }] };
       case "evaluate": {
         const result = await (
           await ensureBrowser()
         ).evaluate(args!.expression as string, args!.arg);
+        addTestStep(`evaluate: ${args!.expression as string}`);
         return {
           content: [
             { type: "text", text: `Result: ${JSON.stringify(result)}` },
@@ -881,6 +1142,11 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         if (typeof pageFn !== "function")
           throw new Error(`Playwright method not found: ${commandName}`);
         const result = await pageFn.apply(page, args!.args || []);
+        addTestStep(
+          `playwright_command: ${commandName} ${JSON.stringify(
+            args!.args || [],
+          )}`,
+        );
         return {
           content: [
             {
@@ -901,6 +1167,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           if (res.status() >= 400)
             networkErrors.push({ url: res.url(), status: res.status() });
         });
+        addTestStep(`new_page`);
         return { content: [{ type: "text", text: `Opened new page` }] };
       }
       case "close_page": {
@@ -908,6 +1175,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         await page.close();
         const pages = page.context().pages();
         page = pages.length ? pages[0] : null;
+        addTestStep(`close_page`);
         return {
           content: [
             {
@@ -969,6 +1237,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       case "clear_cookies": {
         const currentPage = await ensureBrowser();
         await currentPage.context().clearCookies();
+        addTestStep(`clear_cookies`);
         return { content: [{ type: "text", text: `Cookies cleared` }] };
       }
       case "run_csv_test_plan": {
@@ -1025,6 +1294,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           currentTestCase.videoPath = videoPath;
         }
         testHistory.push(currentTestCase);
+        saveTestCaseJson(currentTestCase);
         const tc = currentTestCase;
         currentTestCase = null;
         return {
@@ -1048,6 +1318,40 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         return {
           content: [{ type: "text", text: `Report generated: ${reportPath}` }],
         };
+
+      case "export_test_steps_csv": {
+        const tc = resolveTestCase(args!.test_case_id as string | undefined);
+        if (!tc) throw new Error("No test case found to export.");
+        const csvPath = exportTestStepsToCsv(
+          tc,
+          args!.file_path as string | undefined,
+        );
+        return {
+          content: [
+            {
+              type: "text",
+              text: `Test steps exported to CSV: ${csvPath}`,
+            },
+          ],
+        };
+      }
+
+      case "generate_recorder_ui": {
+        const tc = resolveTestCase(args!.test_case_id as string | undefined);
+        if (!tc) throw new Error("No test case found to generate recorder UI.");
+        const uiPath = saveRecorderHtml(
+          tc,
+          args!.file_path as string | undefined,
+        );
+        return {
+          content: [
+            {
+              type: "text",
+              text: `Recorder UI generated: ${uiPath}`,
+            },
+          ],
+        };
+      }
 
       case "create_wrike_ticket":
         if (!testHistory.length) throw new Error("No finished test cases.");
